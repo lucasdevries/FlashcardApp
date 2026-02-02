@@ -16,10 +16,16 @@ struct FlashcardApp: App {
 class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuDelegate {
     var statusItem: NSStatusItem?
     var flashcardWindowController: FlashcardWindowController?
+    var addWordWindowController: AddWordWindowController?
+    var difficultWordsWindowController: DifficultWordsWindowController?
     var notificationTimer: Timer?
+    var countdownTimer: Timer?
     var isPaused: Bool = false
     var isMuted: Bool = UserDefaults.standard.bool(forKey: "isMuted")
     var intervalSeconds: Int = UserDefaults.standard.object(forKey: "intervalSeconds") as? Int ?? 600
+    var nextNotificationTime: Date?
+    var currentCSVPath: String?
+    var csvHeaderNames: (column1: String, column2: String) = ("word", "translation")
 
     // Available interval options (in seconds)
     let intervalOptions: [(label: String, seconds: Int)] = [
@@ -86,9 +92,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         ]
 
         for path in possiblePaths {
-            if let loadedWords = CSVParser.parse(filePath: path), !loadedWords.isEmpty {
-                self.words = loadedWords
+            if let result = CSVParser.parseWithHeaders(filePath: path), !result.words.isEmpty {
+                self.words = result.words
+                self.currentCSVPath = path
+                self.csvHeaderNames = result.headerNames
                 print("[App] Loaded \(words.count) words from \(path)")
+                print("[App] CSV headers: \(result.headerNames.column1), \(result.headerNames.column2)")
                 return
             }
         }
@@ -114,6 +123,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         let progressItem = NSMenuItem(title: progressText, action: nil, keyEquivalent: "")
         progressItem.isEnabled = false
         menu.addItem(progressItem)
+
+        // Countdown display
+        let countdownText = getCountdownText()
+        let countdownItem = NSMenuItem(title: countdownText, action: nil, keyEquivalent: "")
+        countdownItem.isEnabled = false
+        // Style as grey text using attributed string
+        let attributes: [NSAttributedString.Key: Any] = [
+            .foregroundColor: NSColor.secondaryLabelColor,
+            .font: NSFont.systemFont(ofSize: 12)
+        ]
+        countdownItem.attributedTitle = NSAttributedString(string: countdownText, attributes: attributes)
+        menu.addItem(countdownItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -145,6 +166,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
         intervalItem.submenu = intervalSubmenu
         menu.addItem(intervalItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        // Add Word option
+        let addWordItem = NSMenuItem(title: "Add Word...", action: #selector(showAddWordWindow), keyEquivalent: "n")
+        addWordItem.target = self
+        menu.addItem(addWordItem)
+
+        // Difficult Words option
+        let difficultItem = NSMenuItem(title: "Difficult Words...", action: #selector(showDifficultWords), keyEquivalent: "d")
+        difficultItem.target = self
+        menu.addItem(difficultItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -182,11 +215,38 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         return "\(learned)/\(total) learned (\(percentage)%)"
     }
 
+    func getCountdownText() -> String {
+        guard !isPaused, let nextTime = nextNotificationTime else {
+            return isPaused ? "Paused" : "Next card in: --"
+        }
+
+        let remaining = nextTime.timeIntervalSinceNow
+        if remaining <= 0 {
+            return "Next card in: soon"
+        }
+
+        let minutes = Int(remaining) / 60
+        let seconds = Int(remaining) % 60
+
+        if minutes >= 60 {
+            let hours = minutes / 60
+            let mins = minutes % 60
+            return "Next card in: \(hours)h \(mins)m"
+        } else if minutes > 0 {
+            return "Next card in: \(minutes)m \(seconds)s"
+        } else {
+            return "Next card in: \(seconds)s"
+        }
+    }
+
     @objc func togglePause() {
         isPaused.toggle()
         if isPaused {
             notificationTimer?.invalidate()
             notificationTimer = nil
+            countdownTimer?.invalidate()
+            countdownTimer = nil
+            nextNotificationTime = nil
         } else {
             startNotificationTimer()
         }
@@ -215,10 +275,40 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Restart timer with new interval
         notificationTimer?.invalidate()
+        countdownTimer?.invalidate()
         if !isPaused {
             startNotificationTimer()
         }
         updateMenu()
+    }
+
+    @objc func showAddWordWindow() {
+        guard let csvPath = currentCSVPath else {
+            let alert = NSAlert()
+            alert.messageText = "No CSV Loaded"
+            alert.informativeText = "Please import a CSV file first."
+            alert.alertStyle = .warning
+            alert.runModal()
+            return
+        }
+
+        if addWordWindowController == nil {
+            addWordWindowController = AddWordWindowController()
+        }
+
+        addWordWindowController?.onWordAdded = { [weak self] word in
+            self?.words.append(word)
+            print("[AddWord] Added: \(word.dutch) -> \(word.translation)")
+        }
+
+        addWordWindowController?.show(csvPath: csvPath, headerNames: csvHeaderNames)
+    }
+
+    @objc func showDifficultWords() {
+        if difficultWordsWindowController == nil {
+            difficultWordsWindowController = DifficultWordsWindowController()
+        }
+        difficultWordsWindowController?.show(words: words, progressManager: progressManager, sm2: sm2)
     }
 
     @objc func importCSV() {
@@ -230,7 +320,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         if panel.runModal() == .OK, let url = panel.url {
             // Parse the new CSV
-            guard let newWords = CSVParser.parse(filePath: url.path), !newWords.isEmpty else {
+            guard let result = CSVParser.parseWithHeaders(filePath: url.path), !result.words.isEmpty else {
                 let alert = NSAlert()
                 alert.messageText = "Import Failed"
                 alert.informativeText = "Could not parse the CSV file. Make sure it has two columns: word and translation."
@@ -253,21 +343,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 }
                 // Copy new file
                 try FileManager.default.copyItem(at: url, to: destURL)
+                currentCSVPath = destURL.path
             } catch {
                 print("[Import] Failed to copy CSV: \(error)")
             }
 
             // Update words and reset progress
-            self.words = newWords
+            self.words = result.words
+            self.csvHeaderNames = result.headerNames
             progressManager.resetProgress()
 
             let alert = NSAlert()
             alert.messageText = "Import Successful"
-            alert.informativeText = "Loaded \(newWords.count) words. Progress has been reset."
+            alert.informativeText = "Loaded \(result.words.count) words. Progress has been reset."
             alert.alertStyle = .informational
             alert.runModal()
 
-            print("[Import] Imported \(newWords.count) words from \(url.path)")
+            print("[Import] Imported \(result.words.count) words from \(url.path)")
             updateMenu()
         }
     }
@@ -339,9 +431,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func startNotificationTimer() {
+        // Set next notification time
+        nextNotificationTime = Date().addingTimeInterval(TimeInterval(intervalSeconds))
+
         notificationTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(intervalSeconds), repeats: true) { [weak self] _ in
             self?.sendFlashcardNotification()
+            // Reset next notification time
+            self?.nextNotificationTime = Date().addingTimeInterval(TimeInterval(self?.intervalSeconds ?? 600))
         }
+
+        // Start countdown update timer (updates every second for smooth countdown)
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            // The menu will refresh on next open, no need to update constantly
+            // This just keeps the nextNotificationTime accurate
+        }
+
         // Also fire immediately for first card
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.sendFlashcardNotification()

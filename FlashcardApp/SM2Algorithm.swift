@@ -80,6 +80,7 @@ class SM2Algorithm {
             // Incorrect answer: reset to beginning
             updated.consecutiveCorrect = 0
             updated.interval = 0.0 // Review again soon (within minutes)
+            updated.incorrectCount += 1 // Track for difficult words
 
             // Decrease easiness factor (min 1.3)
             updated.easinessFactor = max(updated.easinessFactor - 0.2, 1.3)
@@ -110,8 +111,23 @@ struct WordProgress: Codable {
     var nextReviewDate: Date = Date()
     var lastReviewDate: Date?
     var totalReviews: Int = 0
+    var incorrectCount: Int = 0 // Track total incorrect answers for difficult words
 
     init(wordId: String) {
         self.wordId = wordId
+    }
+
+    // Custom decoding for backwards compatibility with old progress files
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        wordId = try container.decode(String.self, forKey: .wordId)
+        easinessFactor = try container.decode(Double.self, forKey: .easinessFactor)
+        interval = try container.decode(Double.self, forKey: .interval)
+        consecutiveCorrect = try container.decode(Int.self, forKey: .consecutiveCorrect)
+        nextReviewDate = try container.decode(Date.self, forKey: .nextReviewDate)
+        lastReviewDate = try container.decodeIfPresent(Date.self, forKey: .lastReviewDate)
+        totalReviews = try container.decode(Int.self, forKey: .totalReviews)
+        // Handle missing incorrectCount in old progress files
+        incorrectCount = try container.decodeIfPresent(Int.self, forKey: .incorrectCount) ?? 0
     }
 }
