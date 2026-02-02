@@ -16,20 +16,34 @@ A macOS menu bar app for vocabulary learning with spaced repetition (SM-2 algori
 - Swift 5.9+
 - Xcode Command Line Tools
 
-## Build & Run
+## Installation
+
+The app must be installed to `/Applications` to work properly (required for notifications and proper resource access).
 
 ```bash
-cd FlashcardApp
+# Build and install to /Applications
+make clean && make bundle && make install
 
-# Build and create app bundle
-make bundle
-
-# Run the app
-make run
-
-# Or install to /Applications
-make install
+# Launch the app
+open /Applications/Flashcard.app
 ```
+
+Alternatively, build step by step:
+
+```bash
+make bundle    # Creates Flashcard.app in current directory
+make install   # Copies to /Applications
+```
+
+### First Launch
+
+On first launch, macOS may block the app. To allow it:
+
+1. Open **System Settings** > **Privacy & Security**
+2. Scroll down to find the message about "Flashcard.app"
+3. Click **Open Anyway**
+
+You'll also need to grant notification permissions when prompted.
 
 ## Usage
 
