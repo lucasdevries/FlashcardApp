@@ -19,6 +19,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     var notificationTimer: Timer?
     var isPaused: Bool = false
     var isMuted: Bool = UserDefaults.standard.bool(forKey: "isMuted")
+    var intervalSeconds: Int = UserDefaults.standard.object(forKey: "intervalSeconds") as? Int ?? 600
+
+    // Available interval options (in seconds)
+    let intervalOptions: [(label: String, seconds: Int)] = [
+        ("5 minutes", 300),
+        ("10 minutes", 600),
+        ("15 minutes", 900),
+        ("20 minutes", 1200),
+        ("25 minutes", 1500),
+        ("30 minutes", 1800),
+        ("45 minutes", 2700),
+        ("1 hour", 3600),
+        ("2 hours", 7200)
+    ]
 
     let progressManager = ProgressManager.shared
     let sm2 = SM2Algorithm()
@@ -49,7 +63,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         // Start the notification timer
         startNotificationTimer()
-        print("[App] Timer started - notifications every 10 minutes")
+        let intervalLabel = intervalOptions.first { $0.seconds == intervalSeconds }?.label ?? "\(intervalSeconds)s"
+        print("[App] Timer started - notifications every \(intervalLabel)")
         print("[App] Ready! Click menu bar icon > 'Show Card Now' to test")
     }
 
@@ -116,6 +131,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         muteItem.target = self
         menu.addItem(muteItem)
 
+        // Interval submenu
+        let intervalItem = NSMenuItem(title: "Interval", action: nil, keyEquivalent: "")
+        let intervalSubmenu = NSMenu()
+        for (index, option) in intervalOptions.enumerated() {
+            let item = NSMenuItem(title: option.label, action: #selector(selectInterval(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = index
+            if option.seconds == intervalSeconds {
+                item.state = .on
+            }
+            intervalSubmenu.addItem(item)
+        }
+        intervalItem.submenu = intervalSubmenu
+        menu.addItem(intervalItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let importItem = NSMenuItem(title: "Import CSV...", action: #selector(importCSV), keyEquivalent: "i")
@@ -172,6 +202,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         isMuted.toggle()
         UserDefaults.standard.set(isMuted, forKey: "isMuted")
         print("[Settings] Sound \(isMuted ? "muted" : "unmuted")")
+        updateMenu()
+    }
+
+    @objc func selectInterval(_ sender: NSMenuItem) {
+        let index = sender.tag
+        guard index >= 0 && index < intervalOptions.count else { return }
+
+        intervalSeconds = intervalOptions[index].seconds
+        UserDefaults.standard.set(intervalSeconds, forKey: "intervalSeconds")
+        print("[Settings] Interval set to \(intervalOptions[index].label)")
+
+        // Restart timer with new interval
+        notificationTimer?.invalidate()
+        if !isPaused {
+            startNotificationTimer()
+        }
         updateMenu()
     }
 
@@ -293,8 +339,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     }
 
     func startNotificationTimer() {
-        // Fire every 10 minutes
-        notificationTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { [weak self] _ in
+        notificationTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(intervalSeconds), repeats: true) { [weak self] _ in
             self?.sendFlashcardNotification()
         }
         // Also fire immediately for first card
